@@ -26,6 +26,26 @@ const checkPassword = (password, stored) => {
     return test.length === known.length && crypto.timingSafeEqual(test, known);
 };
 
+const safeEqual = (a, b) => {
+    const x = crypto.createHash('sha256').update(String(a)).digest();
+    const y = crypto.createHash('sha256').update(String(b)).digest();
+    return crypto.timingSafeEqual(x, y);
+};
+
+// Setup is a one-time, time-boxed window: it closes permanently the moment an
+// admin account exists, and it also expires on its own after SETUP_HOURS.
+const SETUP_HOURS = Number(process.env.ADMIN_SETUP_HOURS || 24);
+
+async function setupWindow() {
+    const { rows } = await pool.query('SELECT window_started_at, closed_at FROM setup_state WHERE id = 1');
+    const row = rows[0];
+    if (!row || row.closed_at) return { open: false, reason: 'closed', endsAt: null };
+    const ends = new Date(row.window_started_at).getTime() + SETUP_HOURS * 3600 * 1000;
+    const endsAt = new Date(ends).toISOString();
+    if (Date.now() >= ends) return { open: false, reason: 'expired', endsAt };
+    return { open: true, reason: null, endsAt };
+}
+
 async function init() {
     await pool.query(`CREATE TABLE IF NOT EXISTS users (
         id serial PRIMARY KEY,
@@ -40,6 +60,11 @@ async function init() {
         id int PRIMARY KEY DEFAULT 1,
         doc jsonb NOT NULL,
         updated_at timestamptz NOT NULL DEFAULT now())`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS setup_state (
+        id int PRIMARY KEY DEFAULT 1,
+        window_started_at timestamptz NOT NULL DEFAULT now(),
+        closed_at timestamptz)`);
+    await pool.query(`INSERT INTO setup_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
 }
 
 const cookies = (req) => {
@@ -186,19 +211,28 @@ const server = http.createServer(async (req, res) => {
         if (p === '/api/me') {
             const { rows } = await pool.query('SELECT count(*)::int AS n FROM users');
             const user = await userFrom(req);
-            return json(res, 200, { user: user ? { email: user.email } : null, needsSetup: rows[0].n === 0 });
+            const win = rows[0].n === 0 ? await setupWindow() : { open: false, reason: null, endsAt: null };
+            return json(res, 200, {
+                user: user ? { email: user.email } : null,
+                needsSetup: rows[0].n === 0 && win.open,
+                setup: { open: win.open, reason: win.reason, endsAt: win.endsAt },
+            });
         }
 
         if (p === '/api/setup' && req.method === 'POST') {
             const body = await readBody(req);
             const { rows } = await pool.query('SELECT count(*)::int AS n FROM users');
             if (rows[0].n > 0) return json(res, 409, { error: 'exists' });
-            if (!process.env.ADMIN_SETUP_TOKEN || body.token !== process.env.ADMIN_SETUP_TOKEN) return json(res, 403, { error: 'token' });
+            const win = await setupWindow();
+            if (!win.open) return json(res, 410, { error: win.reason });
+            const expected = process.env.ADMIN_SETUP_TOKEN || '';
+            if (!expected || !safeEqual(body.token || '', expected)) return json(res, 403, { error: 'token' });
             if (!body.email || !body.password || String(body.password).length < 8) return json(res, 400, { error: 'invalid' });
             const created = await pool.query(
                 'INSERT INTO users (email, hash) VALUES ($1,$2) RETURNING id',
                 [String(body.email).trim().toLowerCase(), newPassword(String(body.password))],
             );
+            await pool.query('UPDATE setup_state SET closed_at = now() WHERE id = 1');
             const cookie = await startSession(res, created.rows[0].id);
             return json(res, 200, { ok: true }, { 'Set-Cookie': cookie });
         }

@@ -6,7 +6,7 @@ import { Conversations, Dashboard, Offers, Pipeline } from './screens1';
 import { Catalog, Clients, Finance, Tracking } from './screens2';
 import { Agents, Appointments, Developer, Inquiry, Settings, Workspace } from './screens3';
 
-type Me = { user: { email: string } | null; needsSetup: boolean };
+type Me = { user: { email: string } | null; needsSetup: boolean; setup?: { open: boolean; reason: string | null; endsAt: string | null } };
 
 function AuthCard({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
     return (
@@ -60,7 +60,7 @@ function Login({ onDone }: { onDone: () => void }) {
     );
 }
 
-function Setup({ onDone }: { onDone: () => void }) {
+function Setup({ onDone, deadline }: { onDone: () => void; deadline?: string | null }) {
     const params = new URLSearchParams(window.location.search);
     const [token, setToken] = useState(params.get('token') || '');
     const [email, setEmail] = useState('');
@@ -83,10 +83,16 @@ function Setup({ onDone }: { onDone: () => void }) {
         if (r.ok) onDone();
         else if (r.status === 403) setErr('كود التهيئة غير صحيح.');
         else if (r.status === 409) setErr('فيه حساب مسؤول بالفعل.');
+        else if (r.status === 410) setErr('مدة التهيئة انتهت أو اتقفلت. لازم تتفتح من جديد قبل إنشاء الحساب.');
         else setErr('تعذّر إنشاء الحساب.');
     };
     return (
         <AuthCard title="إنشاء حساب المسؤول" sub="مرة واحدة بس. بعد كده الدخول بيبقى ببريدك وكلمة المرور.">
+            {deadline && (
+                <p className="agx-auth-note">
+                    الكود شغال لحد {new Date(deadline).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })}، وبعد ما الحساب يتعمل بيقفل خالص.
+                </p>
+            )}
             <label className="agx-field">
                 <span className="agx-field-label">كود التهيئة</span>
                 <input className="agx-input" dir="ltr" value={token} onChange={(e) => setToken(e.target.value)} />
@@ -111,6 +117,14 @@ function Setup({ onDone }: { onDone: () => void }) {
     );
 }
 
+function SetupClosed() {
+    return (
+        <AuthCard title="التهيئة مقفولة" sub="باب إنشاء حساب المسؤول اتقفل. مفيش حساب على النظام حاليًا.">
+            <p className="agx-auth-note">لو محتاج تفتحه تاني، اطلب من اللي بنى النظام يفتح نافذة تهيئة جديدة بكود جديد.</p>
+        </AuthCard>
+    );
+}
+
 export function App() {
     const [me, setMe] = useState<Me | null>(null);
     const load = () =>
@@ -122,7 +136,8 @@ export function App() {
         load();
     }, []);
     if (!me) return <div className="agx-auth"><p>بنحمّل…</p></div>;
-    if (me.needsSetup) return <Setup onDone={load} />;
+    if (me.needsSetup) return <Setup onDone={load} deadline={me.setup?.endsAt || null} />;
+    if (!me.user && me.setup && me.setup.reason) return <SetupClosed />;
     if (!me.user) return <Login onDone={load} />;
     return (
         <AgencyProvider>
