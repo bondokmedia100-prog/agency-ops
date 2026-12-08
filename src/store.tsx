@@ -203,8 +203,16 @@ export function AgencyProvider({ children }: { children: React.ReactNode }) {
             .then((r) => (r.ok ? r.json() : Promise.reject(new Error('state'))))
             .then((d: Doc) => {
                 if (!alive) return;
-                setDoc(d);
-                latest.current = d;
+                const merged: Doc = d
+                    ? {
+                          core: { ...seedCore, ...d.core },
+                          crm: { ...seedCrm, ...d.crm },
+                          ops: { ...seedOps, ...d.ops },
+                          money: { ...seedMoney, ...d.money },
+                      }
+                    : d;
+                setDoc(merged);
+                latest.current = merged;
                 setNote('محفوظ على السيرفر');
             })
             .catch(() => alive && setNote('تعذّر تحميل البيانات'));
@@ -243,13 +251,14 @@ export function AgencyProvider({ children }: { children: React.ReactNode }) {
             money: d.money,
             ready: Boolean(doc),
             note,
-            setCore: (core) => write({ ...d, core }),
-            setCrm: (crm) => write({ ...d, crm }),
-            setOps: (ops) => write({ ...d, ops }),
-            setMoney: (money) => write({ ...d, money }),
+            setCore: (core) => write({ ...(latest.current || d), core }),
+            setCrm: (crm) => write({ ...(latest.current || d), crm }),
+            setOps: (ops) => write({ ...(latest.current || d), ops }),
+            setMoney: (money) => write({ ...(latest.current || d), money }),
             log: (who, what) => {
                 const at = new Date().toISOString().slice(0, 16).replace('T', ' ');
-                write({ ...d, money: { ...d.money, acts: [{ id: uid('ac'), at, who, what }, ...d.money.acts].slice(0, 60) } });
+                const cur = latest.current || d;
+                write({ ...cur, money: { ...cur.money, acts: [{ id: uid('ac'), at, who, what }, ...cur.money.acts].slice(0, 60) } });
             },
             reset: () => write({ core: seedCore, crm: seedCrm, ops: seedOps, money: seedMoney }),
         };
