@@ -233,7 +233,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 </nav>
                 <div className="agx-side-foot">
                     <span className={'agx-dot ' + (ready ? 'is-ok' : 'is-wait')} aria-hidden="true" />
-                    {ready ? 'الحفظ شغّال على الجهاز ده' : 'بيتحضّر الحفظ'}
+                    {ready ? 'متزامن مع السيرفر' : 'بيتحضّر الحفظ'}
                     {note ? <span className="agx-note">{note}</span> : null}
                 </div>
             </aside>
