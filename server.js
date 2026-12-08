@@ -34,12 +34,17 @@ const safeEqual = (a, b) => {
 
 // Setup is a one-time, time-boxed window: it closes permanently the moment an
 // admin account exists, and it also expires on its own after SETUP_HOURS.
+// The setup token itself is never stored: only the SHA-256 of it lives in
+// setup_state.token_hash, which an operator rotates (or clears) in the database.
 const SETUP_HOURS = Number(process.env.ADMIN_SETUP_HOURS || 24);
+const sha256 = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 
 async function setupWindow() {
-    const { rows } = await pool.query('SELECT window_started_at, closed_at FROM setup_state WHERE id = 1');
+    const { rows } = await pool.query('SELECT window_started_at, closed_at, token_hash FROM setup_state WHERE id = 1');
     const row = rows[0];
-    if (!row || row.closed_at) return { open: false, reason: 'closed', endsAt: null };
+    if (!row) return { open: false, reason: 'closed', endsAt: null };
+    if (!row.token_hash) return { open: false, reason: 'closed', endsAt: null };
+    if (row.closed_at) return { open: false, reason: 'closed', endsAt: null };
     const ends = new Date(row.window_started_at).getTime() + SETUP_HOURS * 3600 * 1000;
     const endsAt = new Date(ends).toISOString();
     if (Date.now() >= ends) return { open: false, reason: 'expired', endsAt };
@@ -63,7 +68,9 @@ async function init() {
     await pool.query(`CREATE TABLE IF NOT EXISTS setup_state (
         id int PRIMARY KEY DEFAULT 1,
         window_started_at timestamptz NOT NULL DEFAULT now(),
-        closed_at timestamptz)`);
+        closed_at timestamptz,
+        token_hash text)`);
+    await pool.query(`ALTER TABLE setup_state ADD COLUMN IF NOT EXISTS token_hash text`);
     await pool.query(`INSERT INTO setup_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
 }
 
@@ -225,8 +232,9 @@ const server = http.createServer(async (req, res) => {
             if (rows[0].n > 0) return json(res, 409, { error: 'exists' });
             const win = await setupWindow();
             if (!win.open) return json(res, 410, { error: win.reason });
-            const expected = process.env.ADMIN_SETUP_TOKEN || '';
-            if (!expected || !safeEqual(body.token || '', expected)) return json(res, 403, { error: 'token' });
+            const { rows: st } = await pool.query('SELECT token_hash FROM setup_state WHERE id = 1');
+            const stored = String((st[0] && st[0].token_hash) || '');
+            if (!stored || !safeEqual(sha256(body.token || ''), stored)) return json(res, 403, { error: 'token' });
             if (!body.email || !body.password || String(body.password).length < 8) return json(res, 400, { error: 'invalid' });
             const created = await pool.query(
                 'INSERT INTO users (email, hash) VALUES ($1,$2) RETURNING id',
